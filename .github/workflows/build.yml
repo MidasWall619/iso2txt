@@ -1,0 +1,82 @@
+# Builds and tests iso2txt for Mac, Windows and Linux.
+#   Every push to main builds all three; the downloads are at the bottom of the run's page.
+#   Run workflow (Actions tab) builds them on demand.
+#   Pushing a tag such as v0.2.0 builds all three and attaches the downloads to a release:
+#   a draft release if there isn't one yet, or the published one if there is.
+name: Build
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths-ignore: ['**.md']
+  pull_request:
+  workflow_dispatch:
+permissions: { contents: read }
+concurrency: { group: 'build-${{ github.ref }}', cancel-in-progress: true }
+
+jobs:
+  test:
+    name: Tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with: { python-version: '3.12' }
+      - run: pip install -r requirements.txt -r requirements-dev.txt
+      - name: Engine and window tests
+        run: xvfb-run -a python -m pytest -v tests
+
+  build:
+    name: ${{ matrix.name }}
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Mac, os: macos-15 }
+          - { name: Windows, os: windows-2025 }
+          - { name: Linux, os: ubuntu-24.04 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with: { python-version: '3.12' }
+      - run: pip install -r requirements.txt -r requirements-dev.txt
+      - name: Build the app
+        run: python packaging/build.py
+      - name: Make a sample disc
+        run: python tests/make_iso.py sample.iso
+      - name: Convert the sample disc with the built app (Mac)
+        if: runner.os == 'macOS'
+        run: |
+          dist/iso2txt.app/Contents/MacOS/iso2txt --selftest sample.iso sample.txt
+          grep -q "END OF ISO" sample.txt
+      - name: Convert the sample disc with the built app (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $p = Start-Process dist\iso2txt.exe -ArgumentList '--selftest','sample.iso','sample.txt' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+          if (-not (Select-String -Path sample.txt -Pattern 'END OF ISO' -Quiet)) { exit 1 }
+      - name: Convert the sample disc with the built app, and open its window (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          dist/iso2txt --selftest sample.iso sample.txt
+          grep -q "END OF ISO" sample.txt
+          set +e; xvfb-run -a timeout 5 dist/iso2txt sample.iso; code=$?; set -e
+          test $code -eq 124   # still open after 5 seconds means it started fine
+      - uses: actions/upload-artifact@v7
+        with: { name: 'iso2txt-${{ matrix.name }}', path: 'out/*', if-no-files-found: error }
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { pattern: 'iso2txt-*', merge-multiple: true, path: out }
+      - env: { GH_TOKEN: '${{ github.token }}', GH_REPO: '${{ github.repository }}' }
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then gh release upload "$GITHUB_REF_NAME" out/* --clobber
+          else gh release create "$GITHUB_REF_NAME" out/* --draft --title "iso2txt ${GITHUB_REF_NAME#v}" --generate-notes; fi

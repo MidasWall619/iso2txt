@@ -1,0 +1,11 @@
+build/
+dist/
+out/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.iso
+*.txt
+!requirements*.txt
+.DS_Store

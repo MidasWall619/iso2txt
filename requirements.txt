@@ -1,0 +1,2 @@
+pycdlib==1.23.0
+tkinterdnd2==0.7.0
